@@ -1,0 +1,12 @@
+Application,ProcessID,SwapChainAddress,MsBetweenPresents,MsBetweenDisplayChange,DisplayedTime
+"演示,场景.exe",701,0xA,16,NA,16
+"演示,场景.exe",701,0xA,16,16,16
+"演示,场景.exe",701,0xA,17,16,17
+"演示,场景.exe",701,0xA,12,NA,NA
+"演示,场景.exe",701,0xA,6,17,18
+"演示,场景.exe",701,0xA,16,18,33.33
+"演示,场景.exe",701,0xA,34,33.33,50
+"演示,场景.exe",701,0xA,50,50,60
+"演示,场景.exe",701,0xB,9,NA,8
+"演示,场景.exe",701,0xB,8,8,12
+另一进程.exe,702,0xA,32,NA,33.34

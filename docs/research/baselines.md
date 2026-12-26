@@ -1,0 +1,21 @@
+# Optimizer 与 WinUtil 的启动和清理策略
+
+2026-12-26（UTC）核对公开源码。目标平台为 Windows 11 家庭中文版 26H2 x64。下列固定提交用于定位源码，发布页用于核对历史。未运行上游工具，未在目标机测量提速或回收空间。建议独立实现，不引入上游代码、脚本或配置。
+
+## hellzerg/optimizer
+
+核对 [f867b0ef](https://github.com/hellzerg/optimizer/blob/f867b0efd3b679e2db1a75654a81beb882a45995/README.md#L93-L96)（[GPL v3](https://github.com/hellzerg/optimizer/blob/f867b0efd3b679e2db1a75654a81beb882a45995/LICENSE)）。作者列出 Windows 7 至 11 和 .NET Framework 4.8。[变更记录](https://github.com/hellzerg/optimizer/blob/f867b0efd3b679e2db1a75654a81beb882a45995/CHANGELOG.md#L1-L57)显示 17.0 重做启动项，18.0 加入兼容性提示，[18.1](https://github.com/hellzerg/optimizer/releases/tag/18.1) 于 12 月 19 日发布。
+
+- **区分登录启动和工具加载。** [GetStartupItems](https://github.com/hellzerg/optimizer/blob/f867b0efd3b679e2db1a75654a81beb882a45995/Optimizer/StartupHelper.cs#L173-L194) 分开读取当前用户、整机、32 位注册表项及两类启动目录。[StartupApproval](https://github.com/hellzerg/optimizer/blob/f867b0efd3b679e2db1a75654a81beb882a45995/Optimizer/StartupApproval.cs#L31-L139) 将 RunOnce 排除在开关外，会写入 StartupApproved 二进制值，读异常时仍返回启用。建议标清来源，RunOnce 仅展示，读取失败显示未知，避免写该二进制值。[LoadHardwareSpecsAsync](https://github.com/hellzerg/optimizer/blob/f867b0efd3b679e2db1a75654a81beb882a45995/Optimizer/Forms/MainForm.Startup.cs#L44-L99) 在后台采集硬件，适合借鉴以减少界面等待。
+- **区分预览和删除。** [分析与执行](https://github.com/hellzerg/optimizer/blob/f867b0efd3b679e2db1a75654a81beb882a45995/Optimizer/Forms/MainForm.CleanerLogic.cs#L227-L280)分开处理选中路径与回收站。[CleanHelper](https://github.com/hellzerg/optimizer/blob/f867b0efd3b679e2db1a75654a81beb882a45995/Optimizer/CleanHelper.cs#L203-L369) 检查重解析点并先删文件再删目录，但[浏览器选项](https://github.com/hellzerg/optimizer/blob/f867b0efd3b679e2db1a75654a81beb882a45995/Optimizer/CleanHelper.cs#L563-L641)可涉及会话和密码数据。建议仅预览明确范围内的过期临时文件，排除浏览器资料、回收站和诊断转储。
+- **保留现有系统与驱动设置。** [DisableSuperfetch](https://github.com/hellzerg/optimizer/blob/f867b0efd3b679e2db1a75654a81beb882a45995/Optimizer/OptimizeHelper.cs#L326-L344) 会停止 SysMain 并改启动类型。[显卡调度判断](https://github.com/hellzerg/optimizer/blob/f867b0efd3b679e2db1a75654a81beb882a45995/Optimizer/TweakCompatibility.cs#L177-L184)因无法可靠核实 WDDM 版本而提示风险。没有该笔记本的对照测试，不据此停服务或切换硬件加速 GPU 调度。
+
+## ChrisTitusTech/winutil
+
+核对 [aae45786](https://github.com/ChrisTitusTech/winutil/blob/aae45786e58737aa1eb8d6694d20100178a07895/README.md)（[MIT](https://github.com/ChrisTitusTech/winutil/blob/aae45786e58737aa1eb8d6694d20100178a07895/LICENSE)）。[使用指南](https://winutil.christitus.com/guides/getting-started/)列出 Windows 11，系统级更改要求管理员权限。[26.12.13 发布记录](https://github.com/ChrisTitusTech/winutil/releases/tag/26.12.13)包含文件夹视图撤销修复。
+
+- **核查预设的实际动作。** [Minimal 也包含服务组](https://github.com/ChrisTitusTech/winutil/blob/aae45786e58737aa1eb8d6694d20100178a07895/config/preset.json#L2-L39)。该组标题写着改为手动，[配置](https://github.com/ChrisTitusTech/winutil/blob/aae45786e58737aa1eb8d6694d20100178a07895/config/tweaks.json#L146-L178)却包含 DiagTrack 和 SharedAccess 的禁用目标。[Invoke-WinUtilTweaks](https://github.com/ChrisTitusTech/winutil/blob/aae45786e58737aa1eb8d6694d20100178a07895/functions/private/Invoke-WinUtilTweaks.ps1#L34-L96) 默认比对服务现状，撤销依赖配置中的原值。建议借鉴变更前的比对，另存本机真实原值，遇到后续变动跳过并提示。
+- **避免整目录清空。** Standard 同时选中磁盘清理和临时文件清理。[执行配置](https://github.com/ChrisTitusTech/winutil/blob/aae45786e58737aa1eb8d6694d20100178a07895/config/tweaks.json#L1247-L1286)会调用系统磁盘清理并递归删除用户和系统临时目录中的内容，已排除 PowerShell 兼容代理目录。旧版 26.09.29 的[已关闭报告 #5142](https://github.com/ChrisTitusTech/winutil/issues/5142)记录了 26H2 家庭单语言版 26300.9550 上代理文件缺失，报告者未证实原因。建议执行前复核路径、文件身份和修改时间，跳过占用、重解析或已变化的对象，分别统计成功和失败。
+- **将卸载与清理分开。** [所选 AppX 的移除流程](https://github.com/ChrisTitusTech/winutil/blob/aae45786e58737aa1eb8d6694d20100178a07895/functions/public/Invoke-WPFAppxRemoval.ps1#L26-L62)可能涉及[所有用户的已装包](https://github.com/ChrisTitusTech/winutil/blob/aae45786e58737aa1eb8d6694d20100178a07895/functions/private/Remove-WinUtilAPPX.ps1#L22-L30)和[系统预配包](https://github.com/ChrisTitusTech/winutil/blob/aae45786e58737aa1eb8d6694d20100178a07895/functions/private/Remove-WinUtilProvisionedAPPX.ps1#L25-L41)。不把批量卸载、[禁用休眠](https://github.com/ChrisTitusTech/winutil/blob/aae45786e58737aa1eb8d6694d20100178a07895/config/tweaks.json#L32-L60)或[关闭搜索索引](https://github.com/ChrisTitusTech/winutil/blob/aae45786e58737aa1eb8d6694d20100178a07895/config/tweaks.json#L1324-L1342)并入常规清理。
+
+**验收边界。** 上述材料均未证实特定机器在目标版本上的兼容性或性能收益。登录耗时、工具首屏耗时和文件清理量应分别记录。恢复设置无法找回已删除的文件。预览估算应与实际删除结果分列。
