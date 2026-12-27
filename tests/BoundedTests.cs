@@ -60,7 +60,7 @@ namespace WinOpt
             Console.WriteLine("仅单线程合成数据和微小临时文件，不执行硬件压力循环。CPU 温度未读取。");
             var timer=Stopwatch.StartNew();
             if(!CheckHeadroom("开始",timer))
-            { Console.WriteLine("[SKIP] 资源或温度条件无法核对，未进行边界测试。");return; }
+            { Skip("资源或温度条件无法核对，未进行边界测试。");return; }
             var top=Stopwatch.StartNew();
             using(var stream=new MemoryStream(3600000))
             {
@@ -72,10 +72,15 @@ namespace WinOpt
                 var result=FrameReader.Read(stream);
                 Check(result.Rows==250000 && result.Groups.Single().Valid==250000 && result.Groups[0].P99==16.5,
                     "恰好 25 万条合成帧时间全部可统计，P99 与输入一致");
+                Check(result.Groups[0].PeakRecord==1 && result.Groups[0].TimeShare33==0 &&
+                    result.Groups[0].TimeShare50==0,"25 万个等值的首次最大值为第 1 条，两个时长占比均为零");
             }
             Console.WriteLine("fixture_csv_ms="+top.ElapsedMilliseconds);
             if(!CheckHeadroom("解析后",timer))
-            {Console.WriteLine("[SKIP] 触发保守资源门槛，跳过文件数量测试。");return;}
+            {Skip("触发保守资源门槛，跳过额外列、文件数量和容量测试。");return;}
+            VerifyCsvAllocations();
+            if(!CheckHeadroom("列对照后",timer))
+            {Skip("触发保守资源门槛，跳过文件数量和容量测试。");return;}
             var now=DateTime.UtcNow.AddDays(45);
             var vault=TempVault.ForFixtures(Path.Combine(Root,"bounded"),()=>now);
             Directory.CreateDirectory(vault.Source);
@@ -86,7 +91,7 @@ namespace WinOpt
                 Directory.GetFiles(vault.Source).Length==501,"501 个空样本只列出 500 项，标记截断且保留所有文件");
             Console.WriteLine("fixture_preview_ms="+top.ElapsedMilliseconds);
             if(!CheckHeadroom("预览后",timer))
-            {Console.WriteLine("[SKIP] 触发保守资源门槛，跳过容量测试。");return;}
+            {Skip("触发保守资源门槛，跳过容量测试。");return;}
             Directory.CreateDirectory(vault.Store);
             for(int i=0;i<999;i++) using(File.Create(Path.Combine(vault.Store,i+".fixture"))) {}
             Check(Blocked(()=>vault.Isolate(listing.Rows[0])) && Directory.GetFiles(vault.Store).Length==999 &&

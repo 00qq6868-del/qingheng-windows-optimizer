@@ -23,6 +23,10 @@ try {
         [Environment]::SetEnvironmentVariable($key,$local[$key],'Process')
     }
     if($RebuildIcon -or !(Test-Path -LiteralPath 'build\WinOpt.ico')) { & (Join-Path $root 'build\MakeIcon.ps1') }
+    if($Tests){
+        $fingerprint=Join-Path $root 'build\TestInputs.ps1'
+        $inputsHash=& $fingerprint
+    }
     $references=@('mscorlib','System','System.Core','System.Management','System.Xml','System.Xml.Linq','System.Xaml',
         'WPF\WindowsBase','WPF\PresentationCore','WPF\PresentationFramework','WPF\UIAutomationTypes','WPF\UIAutomationProvider')
     $argsCommon = @('/noconfig','/nostdlib+','/nologo','/utf8output','/codepage:65001','/langversion:7.3',
@@ -43,8 +47,28 @@ try {
     Write-Output "Built $appName with Roslyn from SDK $($compiler.Name)"
     if($Tests) {
         $testSrc=@(Get-ChildItem -LiteralPath 'tests' -File -Filter '*.cs' | Sort-Object FullName | ForEach-Object {$_.FullName})
-        & $hostPath $csc @argsCommon '/target:exe' '/main:WinOpt.TestRunner' '/define:TESTING' '/out:tests\WinOpt.Tests.exe' ('/reference:'+(Join-Path $fw 'WPF\UIAutomationClient.dll')) @sources @testSrc
+        $appHash=(Get-FileHash -LiteralPath $appName -Algorithm SHA256).Hash
+        $version=[Reflection.AssemblyName]::GetAssemblyName((Join-Path $root $appName)).Version.ToString(3)
+        $identity="$version+inputs.$inputsHash.app.$appHash"
+        $meta='[assembly:System.Reflection.AssemblyInformationalVersion("'+$identity+'")]'
+        # Only the test executable embeds the identity. A data-only read of its
+        # version resource is enough to reject a stale -NoBuild invocation.
+        $path=Join-Path $workspace ('test-'+$inputsHash.Substring(0,20)+'-'+$appHash.Substring(0,20)+'.cs')
+        if(!(Test-Path -LiteralPath $path)){
+            $stream=[IO.File]::Open($path,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write)
+            try{
+                $bytes=[Text.Encoding]::ASCII.GetBytes($meta)
+                $stream.Write($bytes,0,$bytes.Length)
+            } finally {$stream.Dispose()}
+        }
+        if(((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) -or
+            [IO.File]::ReadAllText($path) -cne $meta){throw 'Unexpected test metadata.'}
+        & $hostPath $csc @argsCommon '/target:exe' '/main:WinOpt.TestRunner' '/define:TESTING' '/out:tests\WinOpt.Tests.exe' ('/reference:'+(Join-Path $fw 'WPF\UIAutomationClient.dll')) @sources @testSrc $path
         if($LASTEXITCODE){throw "Test build failed with code $LASTEXITCODE"}
+        if((& $fingerprint) -cne $inputsHash -or (Get-FileHash -LiteralPath $appName).Hash -cne $appHash -or
+            [Diagnostics.FileVersionInfo]::GetVersionInfo((Join-Path $root 'tests\WinOpt.Tests.exe')).ProductVersion -cne $identity){
+            throw 'Build inputs changed during compilation or the test identity is missing.'
+        }
         Write-Output 'Built tests\WinOpt.Tests.exe'
     }
 } finally {

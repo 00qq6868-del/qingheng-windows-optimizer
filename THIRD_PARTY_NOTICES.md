@@ -2,9 +2,15 @@
 
 [返回许可说明](LICENSE.md) · [启动与清理基线](docs/research/baselines.md) · [卡顿诊断](docs/research/diagnostics.md) · [启动管理](docs/research/startup.md) · [文件清理](docs/research/cleaning.md)
 
-本地版本 1.0.1 的参考资料核对日期为 2026-12-26 UTC。下表列出**查阅的上游版本**，不是安装清单。轻衡采用独立实现，未复制上游代码、脚本、清理定义、图标、安装包、库或数据文件。没有把这些项目作为运行时依赖。示例 CSV 为本项目合成数据。
+本地版本 1.1.0 的参考资料核对日期为 2026-12-26 UTC。本文列出**查阅的上游版本**。轻衡采用独立实现，未复制上游代码、脚本、清理定义、图标、安装包、库或数据文件。没有把这些项目作为运行时依赖。示例 CSV 为本项目合成数据。
 
-## 查阅的七个项目
+## 1.1 新增的十三项参考
+
+[新增来源、版本、版权归属、许可证及具体实现对照](docs/research/iteration-1.1.md)是本说明的一部分。涵盖 PowerToys、PowerShell、.NET Runtime、OxyPlot、Grafana、hyperfine、BenchmarkDotNet、CapFrameX、OCAT、CsvHelper、Sep、LibreHardwareMonitor 和 Open Hardware Monitor。只核对所引用的组件和版本，不将某个根目录的许可套用到所有第三方子组件。
+
+其中 File Locksmith 和两个硬件监控器只用于评估边界。有关 [PowerToys 与 Windows Restart Manager 的取舍](docs/research/file-in-use.md)另有说明。上游源码审查不能证明上游在本机的运行表现。
+
+## 1.0 系列原有的七个项目
 
 每个项目均给出仓库、固定提交中的实现位置，以及该版本的许可依据。归属按对应文件记录，不将许可证文本本身的版权人当作项目作者。
 

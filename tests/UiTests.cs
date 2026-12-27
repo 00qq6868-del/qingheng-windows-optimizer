@@ -53,8 +53,9 @@ namespace WinOpt
             StartupReader.AddRegistryNames(report,new[]{"示例同步工具","演示音乐播放器"},"当前用户 · Run",false);
             StartupReader.AddRegistryNames(report,new[]{"演示安装程序"},"本机 64 位 · RunOnce",true);
             report.Items.Add(new LoginItem { Name="演示启动器.lnk",Source="公共启动目录",State="未知",Hint="仅列出文件名，未检查目标或运行状态。" });
-            report.Warnings.Add("启动性能事件 100读取权限不足，结果可能不完整。");
-            report.Warnings.Add("启动性能事件 101读取权限不足，结果可能不完整。");
+            report.SetState(100,HistoryState.Denied);
+            report.SetState(101,HistoryState.Denied);
+            report.AddHistoryWarnings();
             return report;
         }
         private static Capture FakeTrace()
@@ -128,6 +129,7 @@ namespace WinOpt
         }
         private static void ConfirmFile(Shell w,string action,bool accept,string code=null)
         {
+            RequireIdleDesktop();
             bool handled=false;
             Exception unexpected=null;
             w.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle,new Action(()=>
@@ -198,22 +200,50 @@ namespace WinOpt
                 Until(()=>!window.IsSampling);
                 Check(window.Marked && window.Records>=1 && window.Records<15,"本机界面只读采样、标记和提前停止");
                 Check(window.MarksWithinPlot,"提前停止时横轴仍覆盖最后一次标记");
+                Check(Find<TextBlock>(window,"CaptureQuality").Text.Contains("提前停止") &&
+                    Find<DataGrid>(window,"Raw").Items.Count==window.Records,"实采中途停止在换入示例前已显示质量和明细");
                 window.SetTrace(FakeTrace());
                 window.SetExampleBadge();
                 Pump(60);
                 Shot(window,"capture");
                 Check(Find<DataGrid>(window,"Summary").Items.Count==6,"六项资源指标");
                 Check(Find<DataGrid>(window,"KernelReadings").Items.Count==15,"按时间顺序显示逻辑处理器与缺页数据");
+                var gaps=new Capture { Planned=15 };
+                foreach(var value in new double?[]{0,null,double.NaN,double.PositiveInfinity,40})
+                    gaps.Samples.Add(new Sample { Seconds=gaps.Samples.Count+1,Cpu=value,Gpu=101,DiskMs=-1 });
+                window.SetTrace(gaps);
+                var sparseGrid=Find<DataGrid>(window,"Summary");
+                var sparseRaw=Find<DataGrid>(window,"Raw");
+                Check(Column(sparseGrid.Items[0],"Count")=="2 / 5" &&
+                    Column(sparseGrid.Items[0],"P95")=="38" && Column(sparseGrid.Items[1],"Count")=="0 / 5" &&
+                    Column(sparseGrid.Items[4],"Peak")=="—" && Column(sparseRaw.Items[0],"Cpu")=="0.0" &&
+                    Enumerable.Range(1,3).All(i=>Column(sparseRaw.Items[i],"Cpu")=="—") &&
+                    ResourceText(gaps).Contains("CPU 2/5"),
+                    "合成零值、非有限、越界与空值在真实 WPF 统计、明细及脱敏摘要中一致");
+                window.SetTrace(FakeTrace());
                 Tap(window,"Nav2");
                 Tap(window,"ExampleCsv");
                 Until(()=>window.HasFrames);
                 var frames=Find<DataGrid>(window,"FrameGroups");
                 Check(frames.Items.Count==3,"示例分成三组");
                 Check(Visuals(window).OfType<TextBlock>().Any(t=>t.Text=="57 ms"), "示例第一组 P95 为 57 ms");
+                Check(Visuals(window).OfType<TextBlock>().Any(t=>t.Text.Contains("2 / 7 条") && t.Text.Contains("52.30%")) &&
+                    Visuals(window).OfType<TextBlock>().Any(t=>t.Text.Contains("1 / 7 条") && t.Text.Contains("28.53%")) &&
+                    Visuals(window).OfType<TextBlock>().Any(t=>t.Text.Contains("第 8 条数据记录")),
+                    "示例帧统计显示条数、有效时长占比和最大值在全表首次出现的位置");
                 Shot(window,"frames");
                 frames.SelectedIndex=1;
                 window.UpdateLayout();
                 Check(Visuals(window).OfType<TextBlock>().Any(t=>t.Text=="11.8 ms"), "切换交换链刷新统计值");
+                Check(Visuals(window).OfType<TextBlock>().Count(t=>t.Text.Contains("0 / 2 条") && t.Text.Contains("0.00%"))==2 &&
+                    Visuals(window).OfType<TextBlock>().Any(t=>t.Text.Contains("第 10 条数据记录")) &&
+                    !Visuals(window).OfType<TextBlock>().Any(t=>t.Text.Contains("52.30%")),
+                    "切换交换链同时刷新占比与记录号，不保留上组值");
+                frames.SelectedIndex=-1;
+                window.UpdateLayout();
+                Check(!Visuals(window).OfType<TextBlock>().Any(t=>t.Text.Contains("最大值首次出现在") || t.Text=="11.8 ms"),
+                    "撤销帧分组选择后不显示上一组统计");
+                frames.SelectedIndex=0;
                 Tap(window,"Nav3");Tap(window,"ReadLogin");
                 Until(()=>window.HasStartup);
                 var grid=Find<DataGrid>(window,"LoginGrid");
@@ -226,6 +256,15 @@ namespace WinOpt
                 filter.Text="runonce";Check(grid.Items.Count==1,"按来源筛选");
                 filter.Text="没有匹配";Check(grid.Items.Count==0,"空筛选结果");
                 filter.Text="";Check(grid.Items.Count==4,"清除筛选");
+                var group=Find<ComboBox>(window,"Series");
+                group.SelectedIndex=2;
+                Tap(window,"Stopwatch");
+                Check(window.IsTiming && !group.IsEnabled && !Find<Button>(window,"ResetLap").IsEnabled &&
+                    (string)Find<Button>(window,"Stopwatch").Content=="停止练习","练习时标识明确，不能切换组别或清空");
+                Pump(45); Tap(window,"Stopwatch");
+                Check(Visuals(window).OfType<TextBlock>().Any(t=>t.Text.Contains("练习 1 次") && t.Text.Contains("未计入")) &&
+                    !Visuals(window).OfType<TextBlock>().Any(t=>t.Text.Contains("中位数差值") || t.Text.Contains("四分位区间")),
+                    "练习仅保留次数，没有正式组别的计时统计");
                 for(int i=0;i<6;i++)
                 {
                     Find<ComboBox>(window,"Series").SelectedIndex=i/3;
@@ -238,9 +277,36 @@ namespace WinOpt
                         Tap(window,"Nav3");
                     }
                     Pump(50);Tap(window,"Stopwatch");
+                    if(i==4) Check(!Visuals(window).OfType<TextBlock>().Any(t=>t.Text.Contains("中位数差值")),
+                        "练习不为 3 加 2 的正式组凑足比较门槛");
                 }
                 Check(Visuals(window).OfType<TextBlock>().Any(t=>t.Text.Contains("中位数差值")), "A、B 各 3 次后才展示差值");
+                Check(Visuals(window).OfType<TextBlock>().Count(t=>t.Text.Contains("四分位区间") && t.Text.Contains("最短–最长"))==2,
+                    "A 和 B 分别显示中间一半区间和完整范围");
+                Pump(60);
+                var deltaLine=Visuals(window).OfType<TextBlock>().First(t=>t.Text.Contains("中位数差值"));
+                var viewport=ParentViewer(deltaLine);
+                var offset=deltaLine.TranslatePoint(new Point(0,0),viewport);
+                var timerPosition=Find<Button>(window,"Stopwatch").TranslatePoint(new Point(0,0),viewport);
+                Console.WriteLine("timing top={0:R} result_top={1:R} height={2:R} bottom={3:R} viewport={4:R}",
+                    timerPosition.Y,offset.Y,deltaLine.ActualHeight,offset.Y+deltaLine.ActualHeight,viewport.ActualHeight);
+                Check(offset.Y>=0 && offset.Y+deltaLine.ActualHeight+4<=viewport.ActualHeight &&
+                    timerPosition.Y>=0 && timerPosition.Y<viewport.ActualHeight,
+                    "手动停止计时后，计时按钮和新增比较结果在同一视野内");
+                Shot(window,"timing");
+                window.Width=920;window.Height=566;Pump(65);
+                Tap(window,"Stopwatch");Pump(55);Tap(window,"Stopwatch");Pump(75);
+                deltaLine=Visuals(window).OfType<TextBlock>().First(t=>t.Text.Contains("中位数差值"));
+                offset=deltaLine.TranslatePoint(new Point(0,0),viewport);
+                timerPosition=Find<Button>(window,"Stopwatch").TranslatePoint(new Point(0,0),viewport);
+                Check(offset.Y>=0 && offset.Y+deltaLine.ActualHeight+4<=viewport.ActualHeight &&
+                    timerPosition.Y>=0 && timerPosition.Y<viewport.ActualHeight,
+                    "紧凑窗口计时后可以同时看到操作和差值，底部留有余量");
+                Shot(window,"timing-compact");
+                window.Width=1170;window.Height=804;Pump(50);
                 Tap(window,"ResetLap");Check(!window.IsTiming && !Find<Button>(window,"ResetLap").IsEnabled,"清空计时后状态一致");
+                Check(!Visuals(window).OfType<TextBlock>().Any(t=>t.Text.Contains("练习 1 次") || t.Text.Contains("四分位区间")),
+                    "清空同时撤下练习次数和正式统计");
                 Tap(window,"Nav4");
                 Check(!Find<Button>(window,"Isolate").IsEnabled && !Directory.Exists(vault.Store),"进入临时文件页不自动扫描和隔离");
                 Tap(window,"Preview");Until(()=>!window.Scanning);
@@ -253,6 +319,14 @@ namespace WinOpt
                 Tap(window,"Preview");Until(()=>!window.Scanning);
                 list.SelectedIndex=0;ConfirmFile(window,"Isolate",false);
                 Check(File.Exists(path) && !Directory.Exists(vault.Store),"取消复核未移动也未创建目录");
+                using(File.Open(path,FileMode.Open,FileAccess.Read,FileShare.Read))
+                    ConfirmFile(window,"Isolate",true);
+                Check(Visuals(window).OfType<TextBlock>().Any(t=>t.Text.Contains("共享冲突") &&
+                    t.Text.Contains("无法确定具体进程") && t.Text.Contains("重新读取")) && !Directory.Exists(vault.Store) &&
+                    File.ReadAllText(path)=="isolated-ui-sample" && list.SelectedIndex==-1 &&
+                    !Find<Button>(window,"Isolate").IsEnabled,"共享冲突不推断占用者，不自动重试，取消旧选择");
+                Tap(window,"Preview");Until(()=>!window.Scanning);
+                list.SelectedIndex=0;
                 ConfirmFile(window,"Isolate",true);
                 Check(!File.Exists(path) && vault.Inventory().Rows.Count==1,"仅隔离一项并使选择失效");
                 Tap(window,"Nav5");Tap(window,"Inventory");Until(()=>!window.Scanning);

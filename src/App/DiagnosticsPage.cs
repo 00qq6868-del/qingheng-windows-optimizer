@@ -8,6 +8,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using static WinOpt.Ui;
+using R = WinOpt.ResourceValues;
 
 namespace WinOpt
 {
@@ -51,7 +52,7 @@ namespace WinOpt
         }
         private void MarkMoment()
         {
-            if (stop!=null && runTime.IsRunning && trace.Mark(runTime.Elapsed.TotalSeconds))
+            if (stop!=null && !stop.IsCancellationRequested && runTime.IsRunning && trace.Mark(runTime.Elapsed.TotalSeconds))
             {
                 chart.InvalidateVisual();
                 Feedback("已标记 " + Num(trace.Marks.Last()," 秒") + "，采样结束后显示附近读数。");
@@ -62,8 +63,10 @@ namespace WinOpt
         {
             if (stop!=null)
             {
-                stop.Cancel();
                 captureButton.IsEnabled=false;
+                markButton.IsEnabled=false;
+                runState.Text="正在停止";
+                stop.Cancel();
                 return;
             }
             if (changing || readingFiles) { Feedback("请先等待本次文件操作完成。",true); return; }
@@ -93,33 +96,33 @@ namespace WinOpt
                     runTime=sampler.Clock;
                     trace.Began=DateTime.Now-runTime.Elapsed;
                     markButton.IsEnabled=true;
-                    try
+                    double next=1;
+                    while (trace.Samples.Count<duration)
                     {
-                        double next=1;
-                        while (trace.Samples.Count<duration)
-                        {
-                            int delay=(int)Math.Round((next-runTime.Elapsed.TotalSeconds)*1000);
-                            await Task.Delay(Math.Max(1,delay),token);
-                            if (runTime.Elapsed.TotalSeconds>duration+2) break;
-                            var sample=await Task.Run(sampler.Next);
-                            if (closing) break;
-                            trace.Samples.Add(sample);
-                            next=Math.Max(next+1,runTime.Elapsed.TotalSeconds+0.65);
-                            chart.InvalidateVisual();
-                            runState.Text=Num(sample.Seconds," 秒") + "   /   " + duration + " 秒";
-                            runInfo.Children.Clear();
-                            runInfo.Add(Columns(8, Sub("CPU  " + Num(sample.Cpu,"%")), Sub("GPU  " + Num(sample.Gpu,"%")),
-                                Sub("内存  " + Num(sample.Memory,"%")), Sub("磁盘  " + Num(sample.DiskMs," ms","0.00"))));
-                            if (next>duration+0.5) break;
-                        }
+                        int delay=(int)Math.Round((next-runTime.Elapsed.TotalSeconds)*1000);
+                        await Task.Delay(Math.Max(1,delay),token);
+                        if (runTime.Elapsed.TotalSeconds>duration+2) break;
+                        var sample=await Task.Run(()=>readInterval(sampler),token);
+                        // Do not commit data or warnings from a read still in flight at Stop.
+                        token.ThrowIfCancellationRequested();
+                        if (closing) break;
+                        trace.Samples.Add(sample);
+                        trace.Warnings=sampler.Warnings;
+                        next=Math.Max(next+1,runTime.Elapsed.TotalSeconds+0.65);
+                        chart.InvalidateVisual();
+                        runState.Text=Num(sample.Seconds," 秒") + "   /   " + duration + " 秒";
+                        runInfo.Children.Clear();
+                        runInfo.Add(Columns(8, Sub("CPU  " + Num(R.Cpu(sample),"%")), Sub("GPU  " + Num(R.Gpu(sample),"%")),
+                            Sub("内存  " + Num(R.Memory(sample),"%")), Sub("磁盘  " + Num(R.DiskMs(sample)," ms","0.00"))));
+                        if (next>duration+0.5) break;
                     }
-                    finally { trace.Warnings=sampler.Warnings; }
                 }
             }
             catch (OperationCanceledException) { }
             catch (Exception ex) { trace.Warnings = trace.Warnings.Concat(new[]{Reason(ex)}).ToArray(); }
             finally
             {
+                trace.StoppedEarly=token.IsCancellationRequested && trace.Samples.Count<trace.Planned;
                 runTime.Stop();
                 stop.Dispose();
                 stop=null;
@@ -144,6 +147,8 @@ namespace WinOpt
         {
             runInfo.Children.Clear();
             runDetails.Children.Clear();
+            string quality=trace.QualityLine();
+            runInfo.Add(Sub(quality).Identify("CaptureQuality",quality).Space(0,5));
             if (trace.Samples.Count==0)
             {
                 runDetails.Add(Notice("没有完整采样区间，请等待首次读数后再停止。" + string.Join(" ",trace.Warnings),true));
@@ -157,13 +162,15 @@ namespace WinOpt
                     P95=Num(series.At(0.95),"","0.##"), Peak=Num(series.Max,"","0.##"),
                     Before=previousTrace==null ? "—" : Num(previousTrace.Series(select).At(0.95),"","0.##") });
             };
-            stat("CPU  %",x=>x.Cpu); stat("最忙 GPU 引擎  %",x=>x.Gpu); stat("物理内存  %",x=>x.Memory);
-            stat("系统提交量  %",x=>x.Commit); stat("平均磁盘响应  ms",x=>x.DiskMs); stat("磁盘吞吐  MiB/s",x=>x.DiskMBs);
+            stat("CPU  %",R.Cpu); stat("最忙 GPU 引擎  %",R.Gpu); stat("物理内存  %",R.Memory);
+            stat("系统提交量  %",R.Commit); stat("平均磁盘响应  ms",R.DiskMs); stat("磁盘吞吐  MiB/s",R.DiskMBs);
             var table=Table("Summary","本轮资源统计",286,"指标","Metric","-2","有效区间","Count","-1",
                 "中位数","Median","-1","P95","P95","-1","峰值","Peak","-1","上轮 P95","Before","-1");
             table.Fill(rows);
+            string missing=trace.Coverage(true);
             runDetails.Add(Box(Col(Sides(Head("采样统计"),Btn("TraceExport","导出摘要",SaveSummary)),
-                Sub("P95 为区间读数的第 95 百分位。仅在场景、供电和时长相近时对比上轮。").Space(0,4,0,12),table)));
+                Sub("P95 为区间读数的第 95 百分位。仅在场景、供电和时长相近时对比上轮。").Space(0,4,0,12),table,
+                missing.Length==0 ? null : Sub(missing).Space(0,8))));
             if (trace.Marks.Count>0)
             {
                 var marks=Col(Head("标记附近的读数"));
@@ -171,21 +178,21 @@ namespace WinOpt
                 {
                     var x=trace.Nearest(mark);
                     marks.Add(Sub(Num(mark," s") + "    " + (x==null ? "附近缺少有效区间" :
-                        "取 " + Num(x.Seconds," s") + "    CPU " + Num(x.Cpu,"%") + "    GPU " + Num(x.Gpu,"%") +
-                        "    磁盘 " + Num(x.DiskMs," ms","0.00") + "    活跃进程 " + (x.TopProcess??"—"))).Space(0,8));
+                        "取 " + Num(x.Seconds," s") + "    CPU " + Num(R.Cpu(x),"%") + "    GPU " + Num(R.Gpu(x),"%") +
+                        "    磁盘 " + Num(R.DiskMs(x)," ms","0.00") + "    活跃进程 " + (x.TopProcess??"—"))).Space(0,8));
                 }
                 runDetails.Add(Box(marks).Space(0,14));
             }
             runDetails.Add(Notice(string.Join("\n",trace.Insights().Concat(trace.Warnings)),trace.Warnings.Length>0).Space(0,14));
             var raw = Table("Raw","逐个区间",272,"秒","Sec","62","CPU%","Cpu","70","GPU%","Gpu","70","内存%","Mem","72",
                 "提交%","Com","72","磁盘 ms","Disk","85","MiB/s","Rate","73","CPU 最高进程","Proc","-2","占比","Pct","70");
-            raw.Fill(trace.Samples.Select(x=>new { Sec=Num(x.Seconds),Cpu=Num(x.Cpu), Gpu=Num(x.Gpu),Mem=Num(x.Memory),
-                Com=Num(x.Commit),Disk=Num(x.DiskMs,"","0.00"),Rate=Num(x.DiskMBs,"","0.00"),Proc=x.TopProcess??"—",Pct=Num(x.TopCpu,"%") }).ToArray());
+            raw.Fill(trace.Samples.Select(x=>new { Sec=Num(x.Seconds),Cpu=Num(R.Cpu(x)), Gpu=Num(R.Gpu(x)),Mem=Num(R.Memory(x)),
+                Com=Num(R.Commit(x)),Disk=Num(R.DiskMs(x),"","0.00"),Rate=Num(R.DiskMBs(x),"","0.00"),Proc=x.TopProcess??"—",Pct=Num(R.TopCpu(x),"%") }).ToArray());
             runDetails.Add(Box(Col(Head("区间明细"), Sub("进程只在可读样本中比较，占比按整机 CPU 时间计算。导出时省略进程名。").Space(0,4,0,10), raw)).Space(0,14));
             var more=Table("KernelReadings","逻辑处理器、中断与缺页读取",240,"秒","Sec","68","最忙逻辑处理器 %","Peak","-2",
                 "DPC %","Dpc","-1","中断 %","Irq","-1","缺页读取 / 秒","Reads","-1.6");
-            more.Fill(trace.Samples.Select(x=>new { Sec=Num(x.Seconds),Peak=Num(x.BusyLogical),
-                Dpc=Num(x.Dpc,"","0.00"),Irq=Num(x.Interrupt,"","0.00"),Reads=Num(x.PageReads) }).ToArray());
+            more.Fill(trace.Samples.Select(x=>new { Sec=Num(x.Seconds),Peak=Num(R.BusyLogical(x)),
+                Dpc=Num(R.Dpc(x),"","0.00"),Irq=Num(R.Interrupt(x),"","0.00"),Reads=Num(R.PageReads(x)) }).ToArray());
             runDetails.Add(Box(Col(Head("逻辑处理器、中断与缺页读取"),
                 Sub("每个区间取最忙的逻辑处理器。DPC 和中断列为整机 CPU 时间占比，不能换算成单次延迟或定位具体驱动。").Space(0,5,0,10),
                 more,Sub("缺页读取也可能来自程序和映射文件，需结合磁盘响应与内存余量判断。").Space(0,9))).Space(0,14));

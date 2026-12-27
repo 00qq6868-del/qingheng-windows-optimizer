@@ -181,6 +181,15 @@ namespace WinOpt
             return n.HasValue && !double.IsNaN(n.Value) && !double.IsInfinity(n.Value) ?
                 n.Value.ToString(fmt, CultureInfo.InvariantCulture) + unit : "—";
         }
+        internal static string IntervalShare(double? percent,int over,int valid)
+        {
+            if(valid<=0 || !percent.HasValue || !(percent>=0 && percent<=100)) return "—";
+            if(over==0) return "0.00%";
+            if(over==valid) return "100.00%";
+            if(percent<0.01) return "<0.01%";
+            if(percent>99.99) return ">99.99%";
+            return Num(percent,"%","0.00");
+        }
         public static string Size(long value)
         {
             if (value < 1024) return value + " B";

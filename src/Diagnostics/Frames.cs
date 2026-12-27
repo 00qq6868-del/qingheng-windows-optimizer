@@ -11,6 +11,8 @@ namespace WinOpt
         public string App, Pid, Chain, Metric;
         public int Valid, Missing, Over33, Over50;
         public double? P50, P95, P99, Max;
+        public int? PeakRecord;
+        public double? TimeShare33, TimeShare50;
     }
 
     internal sealed class FrameReport
@@ -53,35 +55,43 @@ namespace WinOpt
             var samples = new Dictionary<string, Series>(StringComparer.Ordinal);
             if (!csv.Next()) throw new InvalidDataException("CSV 为空，缺少表头。");
             var columns = new Columns(csv.Fields);
+            csv.SelectFields(columns);
             int records = 0;
+            // Remember only the last successfully parsed identity in this stream.
+            // Names, flags and readings are always evaluated independently.
+            string lastPid=null,lastChain=null;
+            Series series=null;
             while (csv.Next())
             {
                 if (++records > MaxRecords) throw new InvalidDataException("CSV 超过 25 万条记录，请缩短采集时间。");
                 var row = csv.Fields;
-                if (row.Count == 1 && row[0].Length == 0) continue;
+                if (csv.Blank) continue;
                 ++report.Rows;
                 if (row.Count != columns.Count) { ++excluded.Width; continue; }
 
-                string pid, chain;
-                if (!TryIdentity(row[columns.Pid], row[columns.Chain], out pid, out chain))
+                string rawPid=row[columns.Pid],rawChain=row[columns.Chain];
+                if (series==null || lastPid!=rawPid || lastChain!=rawChain)
                 {
-                    ++excluded.Identity;
-                    continue;
+                    string pid, chain;
+                    if (!TryIdentity(rawPid, rawChain, out pid, out chain))
+                    {
+                        ++excluded.Identity;
+                        continue;
+                    }
+                    string key = pid + "/" + chain;
+                    if (!samples.TryGetValue(key, out series))
+                    {
+                        if (samples.Count == MaxGroups)
+                            throw new InvalidDataException("进程与交换链组合超过 512 组，请仅采集目标程序。");
+                        var group = new FrameGroup { Pid = pid, Chain = chain, Metric = columns.Metric };
+                        series = new Series(group);
+                        samples.Add(key, series);
+                        report.Groups.Add(group);
+                    }
+                    lastPid=rawPid;
+                    lastChain=rawChain;
                 }
-
-                string app = columns.App < 0 ? null : FileName(row[columns.App]);
-                string key = pid + "/" + chain;
-                Series series;
-                if (!samples.TryGetValue(key, out series))
-                {
-                    if (samples.Count == MaxGroups)
-                        throw new InvalidDataException("进程与交换链组合超过 512 组，请仅采集目标程序。");
-                    var group = new FrameGroup { Pid = pid, Chain = chain, Metric = columns.Metric };
-                    series = new Series(group);
-                    samples.Add(key, series);
-                    report.Groups.Add(group);
-                }
-                series.ObserveName(app);
+                series.ObserveName(columns.App < 0 ? null : FileName(row[columns.App]));
                 if (columns.Dropped >= 0 && row[columns.Dropped] != "0" && row[columns.Dropped] != "1")
                 {
                     ++excluded.BadFlag;
@@ -91,18 +101,18 @@ namespace WinOpt
                 bool dropped = columns.Dropped >= 0 && row[columns.Dropped] == "1";
                 double milliseconds;
                 if (excluded.TryValue(row[columns.Value], dropped, out milliseconds))
-                    series.Add(milliseconds);
+                    series.Add(milliseconds,report.Rows);
                 else
                     ++series.Group.Missing;
             }
 
             int shortGroups = 0, conflicts = 0, empty = 0;
-            foreach (Series series in samples.Values)
+            foreach (Series groupSeries in samples.Values)
             {
-                series.Finish();
-                if (series.NameConflict) ++conflicts;
-                if (series.Group.Valid == 0) ++empty;
-                else if (series.Group.Valid < 100) ++shortGroups;
+                groupSeries.Finish();
+                if (groupSeries.NameConflict) ++conflicts;
+                if (groupSeries.Group.Valid == 0) ++empty;
+                else if (groupSeries.Group.Valid < 100) ++shortGroups;
             }
             if (columns.Metric == "MsBetweenPresents")
                 report.Warnings.Add("仅有应用提交间隔，无法据此判断画面显示时长。");
@@ -183,6 +193,7 @@ namespace WinOpt
             public readonly FrameGroup Group;
             public bool NameConflict;
             private readonly List<double> values = new List<double>();
+            private double total, above33, above50, peak;
 
             public Series(FrameGroup group) { Group = group; }
 
@@ -193,11 +204,15 @@ namespace WinOpt
                 else if (!Group.App.Equals(name, StringComparison.OrdinalIgnoreCase)) NameConflict = true;
             }
 
-            public void Add(double ms)
+            public void Add(double ms,int record)
             {
+                // Preserve the first maximum before sorting, using the logical
+                // record index across all groups. No names or raw rows retained.
+                if (ms>peak) { peak=ms; Group.PeakRecord=record; }
                 values.Add(ms);
-                if (ms > 33.33) ++Group.Over33;
-                if (ms > 50) ++Group.Over50;
+                total+=ms;
+                if (ms > 33.33) { ++Group.Over33; above33+=ms; }
+                if (ms > 50) { ++Group.Over50; above50+=ms; }
             }
 
             public void Finish()
@@ -205,6 +220,8 @@ namespace WinOpt
                 Group.App = NameConflict ? "名称不一致" : (Group.App ?? "未知");
                 Group.Valid = values.Count;
                 if (values.Count == 0) return;
+                Group.TimeShare33=100*(above33/total);
+                Group.TimeShare50=100*(above50/total);
                 values.Sort();
                 Group.P50 = Percentile(50);
                 Group.P95 = Percentile(95);
@@ -271,8 +288,29 @@ namespace WinOpt
             private readonly StringBuilder field = new StringBuilder();
             private int read, index, length;
             private bool eof, skipLf, first = true;
+            private bool[] selected;
+            private bool collect=true, nonBlankFirst;
 
             public Csv(Stream input) { stream = input; }
+
+            // Parse every byte and delimiter. Only construct data strings for the
+            // chosen columns; an omitted first column still distinguishes bad rows
+            // from whitespace-only rows, including a quoted empty value.
+            public void SelectFields(Columns columns)
+            {
+                selected=new bool[MaxColumns];
+                foreach(int col in new[]{columns.Pid,columns.Chain,columns.App,columns.Dropped,columns.Value})
+                    if(col>=0) selected[col]=true;
+            }
+            public bool Blank
+            {
+                get { return Fields.Count==1 && (Fields[0]==null ? !nonBlankFirst : Fields[0].Length==0); }
+            }
+            private void Append(char value)
+            {
+                if(collect) field.Append(value);
+                else if(Fields.Count==0 && !char.IsWhiteSpace(value)) nonBlankFirst=true;
+            }
 
             private int ReadChar()
             {
@@ -292,13 +330,16 @@ namespace WinOpt
             private void EndField()
             {
                 if (Fields.Count == MaxColumns) throw new InvalidDataException("CSV 记录超过 128 列。");
-                Fields.Add(field.ToString().Trim());
+                Fields.Add(collect ? field.ToString().Trim() : null);
                 field.Clear();
+                collect=selected==null || (Fields.Count<MaxColumns && selected[Fields.Count]);
             }
 
             public bool Next()
             {
                 Fields.Clear();
+                collect=selected==null || selected[0];
+                nonBlankFirst=false;
                 State state = State.Start;
                 int size = 0;
                 while (true)
@@ -324,7 +365,7 @@ namespace WinOpt
                     if (state == State.Quoted)
                     {
                         if (c == '"') state = State.Closed;
-                        else field.Append((char)c);
+                        else Append((char)c);
                     }
                     else if (c == ',')
                     {
@@ -334,13 +375,13 @@ namespace WinOpt
                     else if (c == '"')
                     {
                         if (state == State.Plain) throw new InvalidDataException("CSV 字段内有未转义的引号。");
-                        if (state == State.Closed) field.Append('"');
+                        if (state == State.Closed) Append('"');
                         state = State.Quoted;
                     }
                     else
                     {
                         if (state == State.Closed) throw new InvalidDataException("CSV 闭合引号后有多余字符。");
-                        field.Append((char)c);
+                        Append((char)c);
                         state = State.Plain;
                     }
                 }

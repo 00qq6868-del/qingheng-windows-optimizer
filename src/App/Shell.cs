@@ -17,6 +17,7 @@ namespace WinOpt
 {
     internal static class Program
     {
+        internal static readonly string Version=typeof(Program).Assembly.GetName().Version.ToString(3);
         internal static Application Init()
         {
             var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
@@ -67,13 +68,16 @@ namespace WinOpt
         private readonly Func<Machine> getMachine;
         private readonly Func<StartupReport> getStartup;
         private readonly Func<TempVault> getVault;
+        private readonly Func<Sampler, Sample> readInterval;
         private int visiblePage;
         private bool loading;
-        internal Shell(Func<Machine> readMachine = null, Func<StartupReport> readStartup = null, Func<TempVault> vault = null)
+        internal Shell(Func<Machine> readMachine = null, Func<StartupReport> readStartup = null,
+            Func<TempVault> vault = null, Func<Sampler,Sample> readSample = null)
         {
             getMachine = readMachine ?? Machine.Read;
             getStartup = readStartup ?? StartupReader.Read;
             getVault = vault ?? TempVault.ForUser;
+            readInterval = readSample ?? (sampler => sampler.Next());
             Title = "轻衡  ·  Windows 优化助手";
             Background = Brush(Back);
             Foreground = Brush(Ink);
@@ -148,7 +152,7 @@ namespace WinOpt
                 nav[i] = item;
                 menu.Add(item.Space(11,0,11,4));
             }
-            var version = Row(Glyph("\uE72E",13,"#81DDCD"),Txt("离线  ·  v1.0.1",12,MutedWhite).Space(9)).Space(23,12,6,20);
+            var version = Row(Glyph("\uE72E",13,"#81DDCD"),Txt("离线  ·  v"+Program.Version,12,MutedWhite).Space(9)).Space(23,12,6,20);
             DockPanel.SetDock(version, Dock.Bottom);
             var side = Box(new DockPanel().Add(version, new ScrollViewer { Content = menu,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false }), Dark, 0,0,null);
@@ -200,6 +204,18 @@ namespace WinOpt
         }
         private static string Reason(Exception ex)
         {
+            // Only classify the error already returned by this operation. No
+            // second open, process search or automatic retry on sharing errors.
+            if (ex is IOException)
+            {
+                var native=ex.InnerException as System.ComponentModel.Win32Exception;
+                int code=native!=null ? native.NativeErrorCode :
+                    ex.HResult==unchecked((int)0x80070020) ? 32 :
+                    ex.HResult==unchecked((int)0x80070021) ? 33 : 0;
+                if (code==32 || code==33)
+                    return (code==32 ? "文件访问发生共享冲突（Windows 32）。" : "部分文件内容被锁定（Windows 33）。")+
+                        "无法确定具体进程。请先保存工作，正常关闭可能正在使用该文件的应用，再重新读取。";
+            }
             if (ex is InvalidDataException || ex.GetType() == typeof(IOException)) return ex.Message;
             if (ex is UnauthorizedAccessException || ex is System.Security.SecurityException) return "当前账户没有所需的访问权限。";
             if (ex is FileNotFoundException || ex is DirectoryNotFoundException) return "文件或目录不存在。";

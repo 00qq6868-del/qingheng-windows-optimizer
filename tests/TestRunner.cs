@@ -13,9 +13,14 @@ namespace WinOpt
 {
     internal static partial class TestRunner
     {
-        private static int count, failures;
+        private static int count, failures, skipped;
         internal static string Root, Project;
-        internal static string Results { get { return Path.Combine(Project,"tests","results"); } }
+        internal static string Results { get; private set; }
+        internal static void Skip(string reason)
+        {
+            ++skipped;
+            Console.WriteLine("[SKIP] " + reason);
+        }
         internal static void Check(bool ok, string what)
         {
             count++;
@@ -26,6 +31,7 @@ namespace WinOpt
         {
             Console.WriteLine("\n[" + name + "]");
             try { test(); }
+            catch (DesktopBusyException) { Skip("检测到近期输入或无法确认空闲，暂停本组交互或实机采样。"); }
             catch (Exception e)
             {
                 Check(false, e.GetBaseException().GetType().Name + " " + e.GetBaseException().Message);
@@ -42,15 +48,25 @@ namespace WinOpt
             Project = dir.Parent.FullName;
             if (dir.Name != "tests" || !File.Exists(Path.Combine(Project, "src", "WinOpt.manifest"))) return 2;
             string mode = args.Length == 0 ? "--unit" : args[0];
+            Guid runId;
+            idleOnly=args.Length==3 && args[2]=="--idle-only";
+            if (args.Length>(idleOnly?3:2) || (args.Length>=2 && !Guid.TryParseExact(args[1],"N",out runId))) return 2;
             using (var id = WindowsIdentity.GetCurrent())
                 if (new WindowsPrincipal(id).IsInRole(WindowsBuiltInRole.Administrator))
                 { Console.WriteLine("请在普通权限下测试。"); return 2; }
-            Console.WriteLine("WinOpt 1.0.1  " + mode + "  " + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz"));
+            if (args.Length==2 && mode.StartsWith("--peer-",StringComparison.Ordinal))
+                return FixturePeer(mode,Path.Combine(dir.FullName,"scratch",args[1]));
+            Console.WriteLine("WinOpt " + Program.Version + "  " +
+                mode + "  " + DateTimeOffset.Now.ToString("yyyy-MM-dd HH:mm:ss zzz"));
             string scratch = Path.Combine(dir.FullName,"scratch");
             Root = Path.Combine(scratch,Guid.NewGuid().ToString("N"));
             using (var dirs = new LocalFiles())
             {
+                string parent=Path.Combine(dir.FullName,"results");
+                dirs.Pin(parent,true);
+                Results=Path.Combine(parent,args.Length>=2?args[1]:Guid.NewGuid().ToString("N"));
                 dirs.Pin(Results,true);
+                Console.WriteLine("RESULT_DIR "+Path.GetFileName(Results));
                 dirs.Pin(scratch,true);
                 if (Directory.Exists(Root)) return 2;
                 Directory.CreateDirectory(Root);
@@ -61,17 +77,32 @@ namespace WinOpt
                     switch(mode)
                     {
                         case "--unit":
+                        case "--unit-wait":
                             RunCase("采样", () => SamplerTests.Run(Check));
+                            RunCase("采样质量", TestQuality);
+                            RunCase("手动计时", () => TimingTests.Run(Check));
                             RunCase("启动", () => StartupTests.Run(Check));
                             RunCase("帧时间", () => FrameTests.Run(Check));
                             RunCase("隔离与恢复", () => StorageTests.Run(Check,Root));
+                            RunCase("符号链接", () => StorageTests.SymbolicLinks(Check,Root,mode=="--unit-wait"));
+                            RunCase("跨进程占用和恢复", TestPeer);
                             MoreTests();
                             break;
-                        case "--live": RunCase("本机只读", Live); break;
-                        case "--ui": RunCase("交互测试", () => TestInterface()); break;
-                        case "--wheel": RunCase("嵌套表格滚轮", TestWheel); break;
-                        case "--smoke": RunCase("发行版", () => TestRelease()); break;
+                        case "--recovery": RunCase("跨进程占用和恢复", TestPeer); break;
+                        case "--links":
+                        case "--links-wait":
+                            RunCase("符号链接", () => StorageTests.SymbolicLinks(Check,Root,mode=="--links-wait"));
+                            break;
+                        case "--live": RunDesktop("本机只读", Live); break;
+                        case "--capture": RunDesktop("WPF 真实采样 15 秒", () => TestCapture(15)); break;
+                        case "--capture30": RunDesktop("WPF 真实采样 30 秒", () => TestCapture(30)); break;
+                        case "--capture60": RunDesktop("WPF 真实采样 60 秒", () => TestCapture(60)); break;
+                        case "--stop": RunDesktop("采集中途停止", TestMidIntervalStop); break;
+                        case "--ui": RunDesktop("交互测试", () => TestInterface()); break;
+                        case "--wheel": RunDesktop("嵌套表格滚轮", TestWheel); break;
+                        case "--smoke": RunDesktop("发行版", () => TestRelease()); break;
                         case "--bounded": RunCase("边界测试", () => Bounded()); break;
+                        case "--csv-cost": RunCase("CSV 额外列", CsvCost); break;
                         default: return 2;
                     }
                 }
@@ -83,7 +114,8 @@ namespace WinOpt
                 }
             }
             Console.WriteLine("\nRESULT  {0} passed / {1} failed / {2} total",count - failures,failures,count);
-            return failures == 0 && count > 0 ? 0 : 1;
+            Console.WriteLine("SKIPPED "+skipped);
+            return failures>0 ? 1 : skipped>0 ? 3 : count>0 ? 0 : 1;
         }
         private static void RemoveFixture(DirectoryInfo root)
         {
@@ -121,10 +153,16 @@ namespace WinOpt
             var boot = StartupReader.Read();
             Console.WriteLine("startup_ms={0} total={1} boot100={2} app101={3}",
                 wall.ElapsedMilliseconds,boot.Items.Count,boot.Boots.Count,boot.Loads.Count);
+            Console.WriteLine(boot.HistoryLine(100));
+            Console.WriteLine(boot.HistoryLine(101));
             foreach (var w in boot.Warnings) Console.WriteLine("WARN "+w);
             Check(wall.Elapsed.TotalSeconds < 5, "启动登记项限时读取");
             Check(boot.Items.All(x => !string.IsNullOrEmpty(x.Name) && x.State=="未知"), "启动登记不推断启用状态");
-            Check((boot.Boots.Count>0 && boot.Loads.Count>0) || boot.Warnings.Count>0, "启动事件可读或明确缺失");
+            Check(boot.BootState!=HistoryState.Unknown && boot.LoadState!=HistoryState.Unknown &&
+                (boot.BootState!=HistoryState.Read || boot.Boots.Count>0) &&
+                (boot.LoadState!=HistoryState.Read || boot.Loads.Count>0) &&
+                ((boot.Boots.Count>0 && boot.Loads.Count>0) || boot.Warnings.Count>0),
+                "两种启动事件独立返回可用记录或明确的缺失原因");
             using (var sampler = new Sampler())
             {
                 const int n = 12;

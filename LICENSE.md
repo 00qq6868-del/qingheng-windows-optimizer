@@ -1,5 +1,9 @@
-# 许可状态
+MIT License
 
-轻衡 1.0.1 为本地交付的独立实现。项目所有者尚未指定向公众授予的开源许可证。本文件用于说明当前状态，不代表已经同意公开发布、再许可或分发项目。
+Copyright (c) 2026 00qq6868-del
 
-查阅的开源项目保留各自的许可证与版权声明，详见[来源和归属](THIRD_PARTY_NOTICES.md)。本地作品没有打包这些项目的源代码、脚本、清理规则或二进制文件。Windows、.NET Framework 以及开发时使用的 SDK 均由本机提供，适用各自条款。
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.

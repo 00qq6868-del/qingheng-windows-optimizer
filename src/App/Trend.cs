@@ -68,18 +68,18 @@ namespace WinOpt
                 foreach(var s in Run.Samples)
                 {
                     double? value = select(s);
-                    if (!value.HasValue) { previous=null; continue; }
-                    Point current = new Point(left+width*s.Seconds/span, top+h*(1-value.Value/100));
-                    if (previous.HasValue && s.Seconds-prior<=1.5) dc.DrawLine(pen,previous.Value,current);
+                    if (!value.HasValue || !Capture.ValidTime(s.Seconds)) { previous=null; continue; }
+                    Point current = new Point(left+width*(s.Seconds/span), top+h*(1-value.Value/100));
+                    if (previous.HasValue && Capture.Connected(prior,s.Seconds)) dc.DrawLine(pen,previous.Value,current);
                     else dc.DrawEllipse(Brush(color),null,current,2,2);
                     previous=current;
                     prior=s.Seconds;
                 }
                 if (previous.HasValue) dc.DrawEllipse(Brush(color),null,previous.Value,3.3,3.3);
             };
-            draw(x=>x.Commit,Violet);
-            draw(x=>x.Gpu,Blue);
-            draw(x=>x.Cpu,Accent);
+            draw(ResourceValues.Commit,Violet);
+            draw(ResourceValues.Gpu,Blue);
+            draw(ResourceValues.Cpu,Accent);
         }
     }
 }

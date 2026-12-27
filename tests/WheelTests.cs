@@ -93,6 +93,7 @@ namespace WinOpt
                 table.SelectedIndex=0;
                 Pump(50);
                 var cell=Visuals(table).OfType<DataGridCell>().First(c=>c.IsVisible && c.IsSelected);
+                RequireIdleDesktop();
                 Keyboard.Focus(cell);
                 Pump(50);
                 Console.WriteLine("grid tab={0} cell tab={1} focusable={2} focus={3} active={4} tabnav={5}",

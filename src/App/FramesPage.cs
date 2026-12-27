@@ -110,15 +110,22 @@ namespace WinOpt
                 frameResults.Add(Notice(string.Join("  ",frames.Warnings),true).Space(0,14));
             groups.SelectionChanged += delegate {
                 int i=groups.SelectedIndex;
+                frameStats.Children.Clear();
                 if (i<0 || i>=frames.Groups.Count) return;
                 var g=frames.Groups[i];
                 string kind = g.Metric=="DisplayedTime"?"本帧显示时长":g.Metric=="MsBetweenDisplayChange"?"上帧显示时长":"应用提交间隔";
                 Func<string,double?,StackPanel> tile=(label,value)=>Col(Sub(label),Txt(Num(value," ms","0.##"),21,Ink,true));
-                frameStats.Children.Clear();
+                Func<string,int,double?,StackPanel> interval=(label,count,percent)=>
+                    Col(Sub("超过 "+label+" ms"),Txt(count+" / "+g.Valid+" 条    时长占比 "+
+                        IntervalShare(percent,count,g.Valid),14,Accent,true).Space(0,3));
                 frameStats.Add(Box(Col(Sides(Head(kind+"  ·  "+g.Metric),Pill("PID "+g.Pid+"  /  "+g.Chain)),
                     Columns(10,tile("P50  中位数",g.P50),tile("P95",g.P95),tile("P99",g.P99),tile("最大值",g.Max)).Space(0,14,0,12),
-                    Txt("超过 33.33 ms   "+g.Over33+" 条       超过 50 ms   "+g.Over50+" 条",14,Accent,true),
-                    Sub("长间隔是观察线索。两列计数有重叠，不能相加，也不能当成掉帧数。").Space(0,5))));
+                    g.Valid==0 ? Sub("本组没有有效间隔，分位数和占比均留空。") :
+                        (FrameworkElement)Columns(10,interval("33.33",g.Over33,g.TimeShare33),
+                            interval("50",g.Over50,g.TimeShare50)),
+                    g.PeakRecord.HasValue ? Sub("最大值首次出现在第 "+g.PeakRecord.Value+
+                        " 条数据记录（全表从 1 起，不含表头和空行）。").Space(0,8) : null,
+                    Sub("时长占比按本组有效间隔的总时长计算。两档有重叠，不能相加或当作掉帧数。").Space(0,4))));
             };
             groups.SelectedIndex=0;
             Feedback(exampleFrames ? "当前为合成示例，仅演示分组和分位数计算。" : "帧时间已读取，原始文件未更改。");

@@ -37,12 +37,62 @@ namespace WinOpt
         public double? ExtraSec { get; set; }
     }
 
+    internal enum HistoryState
+    {
+        Unknown, Read, NoRecords, Denied, Disabled, TimedOut, Partial, Missing, Busy, Failed
+    }
+
     internal sealed class StartupReport
     {
         public readonly List<LoginItem> Items = new List<LoginItem>();
         public readonly List<BootRecord> Boots = new List<BootRecord>();
         public readonly List<LoadRecord> Loads = new List<LoadRecord>();
         public readonly List<string> Warnings = new List<string>();
+        internal HistoryState BootState { get; private set; }
+        internal HistoryState LoadState { get; private set; }
+
+        internal void SetState(int id, HistoryState state)
+        {
+            if (id == 100) BootState = state;
+            else if (id == 101) LoadState = state;
+            else throw new ArgumentOutOfRangeException("id");
+        }
+
+        // Only fixed labels and counts go to the UI and exported summary.
+        internal string HistoryLine(int id)
+        {
+            if (id != 100 && id != 101) throw new ArgumentOutOfRangeException("id");
+            HistoryState state = id == 100 ? BootState : LoadState;
+            int count = id == 100 ? Boots.Count : Loads.Count;
+            string reason;
+            switch (state)
+            {
+                case HistoryState.Read: reason = "已读取"; break;
+                case HistoryState.NoRecords: reason = "未找到记录"; break;
+                case HistoryState.Denied: reason = "读取权限不足"; break;
+                case HistoryState.Disabled: reason = "日志或提供程序已停用"; break;
+                case HistoryState.TimedOut: reason = "读取超时"; break;
+                case HistoryState.Partial: reason = "字段缺失或无效"; break;
+                case HistoryState.Missing: reason = "未找到日志"; break;
+                case HistoryState.Busy: reason = "上次读取仍在进行"; break;
+                case HistoryState.Failed: reason = "读取失败"; break;
+                default: reason = "尚未核实"; break;
+            }
+            if (count > 0 && state != HistoryState.Read) reason += "，仅保留可用数据";
+            return (id == 100 ? "启动事件 100" : "应用加载事件 101") + "  " + reason + "  ·  " + count + " 条可用";
+        }
+
+        internal void AddHistoryWarnings()
+        {
+            if (BootState == HistoryState.Denied && LoadState == HistoryState.Denied &&
+                Boots.Count == 0 && Loads.Count == 0)
+                Warnings.Add("当前权限无法读取启动事件 100 和 101，历史耗时未知。此限制不影响登记列表。下方可手动测量应用加载时间。");
+            else
+            {
+                if (BootState != HistoryState.Read) Warnings.Add(HistoryLine(100) + "。");
+                if (LoadState != HistoryState.Read) Warnings.Add(HistoryLine(101) + "。");
+            }
+        }
     }
 
     internal static class StartupReader
@@ -55,9 +105,10 @@ namespace WinOpt
         private const string Unknown = "未知";
 
         // 工作线程独占各自的结果。超时后不再合并该来源，避免后台任务改变已展示的数据。
-        private sealed class Source
+        internal sealed class Source
         {
             internal readonly string Title;
+            internal readonly int EventId;
             private readonly Action<StartupReport> read;
             private int busy;
 
@@ -67,16 +118,23 @@ namespace WinOpt
                 this.read = read;
             }
 
+            internal Source(int id, Action<StartupReport> read) : this("启动性能事件 " + id, read) { EventId = id; }
+
             internal StartupReport Scan()
             {
                 var report = new StartupReport();
                 if (Interlocked.Exchange(ref busy, 1) != 0)
                 {
-                    report.Warnings.Add(Title + "仍在读取，本次跳过。");
+                    if (EventId > 0) report.SetState(EventId, HistoryState.Busy);
+                    else report.Warnings.Add(Title + "仍在读取，本次跳过。");
                     return report;
                 }
                 try { read(report); }
-                catch (Exception ex) { report.Warnings.Add(Problem(Title, ex)); }
+                catch (Exception ex)
+                {
+                    if (EventId > 0) report.SetState(EventId, HistoryFailure(ex));
+                    else report.Warnings.Add(Problem(Title, ex));
+                }
                 finally { Interlocked.Exchange(ref busy, 0); }
                 return report;
             }
@@ -84,48 +142,82 @@ namespace WinOpt
 
         private const string UserFolder = "当前用户启动目录";
         private const string SharedFolder = "公共启动目录";
+        private static Source EventSource(int id)
+        {
+            return new Source(id, r => ReadEvents(r, id));
+        }
         private static readonly Source[] Sources = {
             new Source("注册表启动项", ReadRegistry),
             new Source(UserFolder, r => ReadFolder(r, Environment.SpecialFolder.Startup, UserFolder)),
             new Source(SharedFolder, r => ReadFolder(r, Environment.SpecialFolder.CommonStartup, SharedFolder)),
-            new Source("启动性能日志", ReadEvents)
+            EventSource(100), EventSource(101)
         };
+        // 100 与 101 分开交付。所有来源仍共用 3 秒，最多同时读取 4 个来源。
+        private static readonly ConcurrentExclusiveSchedulerPair Scheduler =
+            new ConcurrentExclusiveSchedulerPair(TaskScheduler.Default, 4);
 
         public static StartupReport Read()
         {
-            var tasks = Array.ConvertAll(Sources, s => Task.Run<StartupReport>(s.Scan));
-            Task.WaitAll(tasks, 3000);
+            return ReadSources(Sources, 3000);
+        }
+
+        internal static StartupReport ReadSources(Source[] sources, int timeoutMs)
+        {
             var report = new StartupReport();
-            for (int i = 0; i < tasks.Length; i++)
-                Merge(report, tasks[i], Sources[i].Title);
+            using (var stop = new CancellationTokenSource())
+            {
+                var tasks = Array.ConvertAll(sources, s => Task.Factory.StartNew(s.Scan, stop.Token,
+                    TaskCreationOptions.DenyChildAttach, Scheduler.ConcurrentScheduler));
+                if (!Task.WaitAll(tasks, timeoutMs)) stop.Cancel(); // 超时后取消尚未启动的工作。
+                for (int i = 0; i < tasks.Length; i++)
+                    Merge(report, tasks[i], sources[i].Title, sources[i].EventId);
+            }
+            report.AddHistoryWarnings();
             return report;
         }
 
-        internal static void Merge(StartupReport target, Task<StartupReport> task, string title)
+        internal static void Merge(StartupReport target, Task<StartupReport> task, string title, int id = 0)
         {
             if (task.Status != TaskStatus.RanToCompletion)
             {
-                target.Warnings.Add(title + "读取超时，未计入本次结果。");
+                if (id > 0) target.SetState(id, task.IsFaulted ? HistoryState.Failed : HistoryState.TimedOut);
+                else target.Warnings.Add(title + "读取超时，未计入本次结果。");
                 return;
             }
             var part = task.Result;
-            target.Items.AddRange(part.Items);
-            target.Boots.AddRange(part.Boots);
-            target.Loads.AddRange(part.Loads);
-            target.Warnings.AddRange(part.Warnings);
+            if (id > 0)
+            {
+                target.SetState(id, id == 100 ? part.BootState : part.LoadState);
+                if (id == 100) target.Boots.AddRange(part.Boots);
+                else target.Loads.AddRange(part.Loads);
+            }
+            else
+            {
+                target.Items.AddRange(part.Items);
+                target.Warnings.AddRange(part.Warnings);
+            }
+        }
+
+        internal static HistoryState HistoryFailure(Exception ex)
+        {
+            if (ex is UnauthorizedAccessException || ex is SecurityException || ex.HResult == unchecked((int)0x80070005))
+                return HistoryState.Denied;
+            if (ex is EventLogNotFoundException) return HistoryState.Missing;
+            if (ex is EventLogProviderDisabledException) return HistoryState.Disabled;
+            if (ex is TimeoutException) return HistoryState.TimedOut;
+            return HistoryState.Failed;
         }
 
         internal static string Problem(string source, Exception error)
         {
-            if (error is UnauthorizedAccessException || error is SecurityException)
-                return source + "读取权限不足，结果可能不完整。";
-            if (error is EventLogNotFoundException)
-                return source + "不可用，系统未找到对应日志。";
-            if (error is EventLogProviderDisabledException)
-                return source + "提供程序已停用，未更改设置。";
-            if (error is TimeoutException)
-                return source + "读取超时，结果可能不完整。";
-            return source + "读取失败，结果可能不完整。";
+            switch (HistoryFailure(error))
+            {
+                case HistoryState.Denied: return source + "读取权限不足，结果可能不完整。";
+                case HistoryState.Missing: return source + "不可用，系统未找到对应日志。";
+                case HistoryState.Disabled: return source + "提供程序已停用，未更改设置。";
+                case HistoryState.TimedOut: return source + "读取超时，结果可能不完整。";
+                default: return source + "读取失败，结果可能不完整。";
+            }
         }
 
         private static void ReadRegistry(StartupReport report)
@@ -210,44 +302,36 @@ namespace WinOpt
             return name.Trim();
         }
 
-        private static void ReadEvents(StartupReport report)
+        private static void ReadEvents(StartupReport report, int id)
         {
             using (var log = new EventLogConfiguration(Channel))
             {
                 if (!log.IsEnabled)
                 {
-                    report.Warnings.Add("启动性能日志已停用，未更改设置。");
+                    report.SetState(id, HistoryState.Disabled);
                     return;
                 }
             }
-            foreach (int id in new[] { 100, 101 })
+            var query = new EventLogQuery(Channel, PathType.LogName,
+                "*[System[Provider[@Name='" + Provider + "'] and EventID=" + id + "]]")
+                { ReverseDirection = true };
+            using (var reader = new EventLogReader(query) { BatchSize = HistoryLimit })
+            using (var selector = new EventLogPropertySelector(Paths(id)))
             {
-                string title = "启动性能事件 " + id;
-                try
+                for (int i = 0; i < HistoryLimit; i++)
                 {
-                    var query = new EventLogQuery(Channel, PathType.LogName,
-                        "*[System[Provider[@Name='" + Provider + "'] and EventID=" + id + "]]")
-                        { ReverseDirection = true };
-                    using (var reader = new EventLogReader(query) { BatchSize = HistoryLimit })
-                    using (var selector = new EventLogPropertySelector(Paths(id)))
+                    using (var record = reader.ReadEvent(TimeSpan.FromMilliseconds(500)))
                     {
-                        for (int i = 0; i < HistoryLimit; i++)
+                        if (record == null)
                         {
-                            using (var record = reader.ReadEvent(TimeSpan.FromMilliseconds(500)))
-                            {
-                                if (record == null)
-                                {
-                                    if (i == 0) report.Warnings.Add("日志中未找到" + title + "。");
-                                    break;
-                                }
-                                var evt = record as EventLogRecord;
-                                try { AppendEvent(report, id, evt == null ? null : evt.GetPropertyValues(selector)); }
-                                catch (EventLogInvalidDataException) { AppendEvent(report, id, null); }
-                            }
+                            if (i == 0) report.SetState(id, HistoryState.NoRecords);
+                            break;
                         }
+                        var evt = record as EventLogRecord;
+                        try { AppendEvent(report, id, evt == null ? null : evt.GetPropertyValues(selector)); }
+                        catch (EventLogInvalidDataException) { AppendEvent(report, id, null); }
                     }
                 }
-                catch (Exception ex) { report.Warnings.Add(Problem(title, ex)); }
             }
         }
 
@@ -293,6 +377,8 @@ namespace WinOpt
                 }
                 else return;
             }
+            HistoryState prior = id == 100 ? report.BootState : report.LoadState;
+            report.SetState(id, partial || prior == HistoryState.Partial ? HistoryState.Partial : HistoryState.Read);
             if (partial)
             {
                 string warning = "事件 " + id + " 有字段缺失或无法识别，已保留可用耗时。";

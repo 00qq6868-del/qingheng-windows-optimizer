@@ -87,7 +87,7 @@ namespace WinOpt
         {
             // Payload = 246 chars, matching record = 248 chars. The original must stay put.
             int leaf = 246-Root.Length-1-1-TempVault.VaultName.Length-1-32-5;
-            if (leaf<2) { Console.WriteLine("[SKIP] 测试根路径过长。");return; }
+            if (leaf<2) { Skip("测试根路径过长。");return; }
             string local=Path.Combine(Root,new string('x',leaf));
             var v=TempVault.ForFixtures(local,()=>DateTime.UtcNow);
             string path=Path.Combine(v.Source,"a.tmp");

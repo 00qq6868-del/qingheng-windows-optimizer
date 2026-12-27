@@ -5,12 +5,11 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using System.Security.Principal;
 using Microsoft.Win32.SafeHandles;
 
 namespace WinOpt
 {
-    internal static class StorageTests
+    internal static partial class StorageTests
     {
         // A leap day falls inside the grace period. No test depends on the wall clock.
         private static readonly DateTime Start = new DateTime(2024, 2, 27, 16, 0, 0, DateTimeKind.Utc);
@@ -85,7 +84,7 @@ namespace WinOpt
                 Expiry(check, new Sample(full, "expiry"));
                 Damage(check, new Sample(full, "damage"));
                 LinksAndStreams(check, new Sample(full, "links"));
-                Reparse(check, new Sample(full, "redirect"));
+
             }
         }
 
@@ -361,60 +360,6 @@ namespace WinOpt
             check(v.Scan(14).Rows.Count == 0, "预览已排除含命名数据流的临时文件");
             check(Refused(() => v.Isolate(item)) && File.ReadAllText(path) == "test" && v.Inventory().Seen == 0,
                 "附带命名数据流的文件不能隔离");
-        }
-
-        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
-        [return: MarshalAs(UnmanagedType.U1)]
-        private static extern bool CreateSymbolicLinkW(string link, string target, uint flags);
-
-        private static bool TryLink(string link, string target, bool directory)
-        {
-            // SYMBOLIC_LINK_FLAG_ALLOW_UNPRIVILEGED_CREATE. Never request elevation or change policies.
-            if (CreateSymbolicLinkW(link, target, directory ? 3u : 2u)) return true;
-            int error = Marshal.GetLastWin32Error();
-            if (error != 5 && error != 50 && error != 87 && error != 1314) throw new Win32Exception(error);
-            Console.WriteLine("[SKIP] 当前普通权限无法创建测试符号链接，Windows " + error);
-            return false;
-        }
-
-        private static void Reparse(Action<bool, string> check, Sample s)
-        {
-            using (var identity = WindowsIdentity.GetCurrent())
-                if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator))
-                {
-                    Console.WriteLine("[SKIP] 重解析点用例仅在普通权限下执行。");
-                    return;
-                }
-            var v = s.Vault;
-            string path = s.Add("real.tmp");
-            Candidate original = s.Find("real.tmp");
-            string link = s.Source("link.tmp");
-            if (!TryLink(link, path, false)) return;
-            try
-            {
-                var fake = new Candidate { Name = "link.tmp", File = original.File, Days = 14 };
-                check(v.Scan(14).Rows.Single().Name == original.Name && Refused(() => v.Isolate(fake)) &&
-                    File.ReadAllText(path) == "test", "跳过指向测试树内文件的符号链接");
-            }
-            finally { File.Delete(link); }
-            string target = Directory.CreateDirectory(Path.Combine(s.Home, "target")).FullName;
-            if (!TryLink(v.Store, target, true)) return;
-            try
-            {
-                check(Refused(() => v.Inventory()) && Refused(() => v.Isolate(original)) &&
-                    Directory.GetFileSystemEntries(target).Length == 0 && File.Exists(path),
-                    "拒绝重定向后的隔离目录，目标保持空白");
-            }
-            finally { Directory.Delete(v.Store, false); }
-            string moved = Path.Combine(s.Home, "moved");
-            Directory.Move(v.Source, moved);
-            if (!TryLink(v.Source, moved, true)) return;
-            try
-            {
-                check(Refused(() => v.Scan(14)) && Refused(() => v.Isolate(original)) &&
-                    File.ReadAllText(Path.Combine(moved, original.Name)) == "test", "拒绝重定向后的来源目录");
-            }
-            finally { Directory.Delete(v.Source, false); }
         }
     }
 }

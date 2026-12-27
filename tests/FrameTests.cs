@@ -11,6 +11,8 @@ namespace WinOpt
 
         public static void Run(Action<bool, string> check)
         {
+            FrameShareTests.Run(check);
+            CheckProjectedCsv(check);
             string data = "\uFEFF\"Application\",ProcessID,SwapChainAddress,MsBetweenPresents,DisplayedTime,MsBetweenDisplayChange,Other\r\n" +
                 "\"synthetic\\演示, \"\"A\"\".exe\",007,0x000A,99,50,99,\"two\r\nlines\"\r\n" +
                 "\"演示, \"\"A\"\".exe\",7,0xa,99,\"33.33\",99,\r\n" +
@@ -87,6 +89,35 @@ namespace WinOpt
                 "组数、列数、单记录长度和记录数超限均拒绝整份文件");
             check(Reject(new SplitStream(Encoding.UTF8.GetBytes(Header + "a,1,1,1\n"), 8192,
                 Encoding.UTF8.GetBytes(new string('a', 8191) + "\n"), 4096), "32 MiB"), "不可定位流也执行字节上限");
+        }
+
+        private static void CheckProjectedCsv(Action<bool,string> check)
+        {
+            const string prefix="Ignored,ProcessID,Filler,SwapChainAddress,Dropped,DisplayedTime,MsBetweenPresents\n";
+            var data=Parse(prefix+"x,7,\"a,\"\"b\\z\",9,0,20,50\n  \nonly-one-column\n"+
+                "y,7,\"多\r\n行\",9,0,NA,88\nz,7,a,9,1,400,90\n");
+            check(data.Rows==4 && data.Groups.Count==1 && data.Groups[0].Valid==1 && data.Groups[0].Missing==2 &&
+                data.Groups[0].P99==20 && Has(data,"列数不符跳过 1"),"忽略列在首位也能区分空行、坏行与跨行引号，缺测不回填");
+            check(Reject(prefix+"a,1,\"bad\"x,1,0,10,20") && Reject(prefix+"a,1,b\"ad,1,0,10,20") &&
+                Reject(prefix+"a,1,\"bad,1,0,10,20") && Reject(prefix+"a,1,\0,1,0,10,20"),
+                "未统计的列仍须完整检查引号和空字符");
+            var broken=Encoding.UTF8.GetBytes(prefix+"a,1,z,1,0,10,20");
+            broken[broken.Length-1]=0xC0;
+            check(Reject(new SplitStream(broken,1)) && Reject(prefix+new string('x',16385)+",1,x,1,0,10,20") &&
+                Reject(prefix+"a,1,m,1,0,10,20"+new string(',',122)),
+                "未统计的列同样执行 UTF-8、单条字符数和总列数限制");
+            string names="";
+            for(int i=0;i<125;i++) names+="x"+i+",";
+            var boundary=Parse(names+"ProcessID,SwapChainAddress,DisplayedTime\n"+new string(',',125)+"8,11,42");
+            check(boundary.Rows==1 && boundary.Groups[0].P50==42 && boundary.Groups[0].Chain=="0xB",
+                "指标在第 128 列时仍正确读出");
+            var runs=Parse("Application,ProcessID,SwapChainAddress,Dropped,DisplayedTime\n"+
+                "a,7,10,0,1\nb,7,10,0,2\ninvalid,7,X,0,300\nc,7,10,1,100\n"+
+                "d,007,0xA,0,3\nz,8,10,0,4\ne,7,0xa,0,5\ne,7,0xa,0,6\n");
+            check(runs.Rows==8 && runs.Groups.Count==2 && runs.Groups[0].App=="名称不一致" &&
+                runs.Groups[0].Valid==5 && runs.Groups[0].Missing==1 && runs.Groups[0].P50==3 &&
+                runs.Groups[0].PeakRecord==8 && runs.Groups[1].P50==4 && Has(runs,"交换链无效跳过 1"),
+                "连续同组仍逐行核对名称、Dropped 和时长，换组、坏行和十六进制别名不会串组");
         }
 
         private static FrameReport Parse(string csv)

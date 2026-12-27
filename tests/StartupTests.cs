@@ -13,6 +13,7 @@ namespace WinOpt
             CheckEvents(check);
             CheckSources(check);
             CheckFolders(check);
+            StartupStatusTests.Run(check);
         }
 
         // 模拟 Windows 按选择器顺序返回的值。输入字段刻意打乱，并混入不应选择的私密字段。

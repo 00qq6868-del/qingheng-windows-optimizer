@@ -40,10 +40,47 @@ namespace WinOpt
         }
         private static void Press(AutomationElement window,string name)
         {
+            RequireIdleDesktop();
             var item=WaitElement(window,name);
+            if(item.Current.ProcessId!=window.Current.ProcessId)
+                throw new InvalidOperationException("控件不属于测试窗口。");
             if(!item.Current.IsEnabled) throw new InvalidOperationException("按钮尚未就绪 "+name);
             ((InvokePattern)item.GetCurrentPattern(InvokePattern.Pattern)).Invoke();
             Thread.Sleep(130);
+        }
+        private static int RowCount(AutomationElement window,string name)
+        {
+            var grid=WaitElement(window,name);
+            if(grid.Current.ProcessId!=window.Current.ProcessId)
+                throw new InvalidOperationException("表格不属于测试窗口。");
+            return ((GridPattern)grid.GetCurrentPattern(GridPattern.Pattern)).Current.RowCount;
+        }
+        private static int[] ReadOverviewId(AutomationElement window,int[] prior=null)
+        {
+            var watch=Stopwatch.StartNew();
+            var condition=new PropertyCondition(AutomationElement.AutomationIdProperty,"Refresh");
+            while(watch.ElapsedMilliseconds<8500)
+            {
+                var refresh=window.FindFirst(TreeScope.Descendants,condition);
+                if(refresh!=null)
+                {
+                    try
+                    {
+                        var id=refresh.GetRuntimeId();
+                        if(prior==null || !prior.SequenceEqual(id))
+                        {
+                            if(refresh.Current.ProcessId!=window.Current.ProcessId || refresh.Current.Name!="刷新快照")
+                                throw new InvalidOperationException("未出现成功的快照，不能把重试按钮当成已刷新。");
+                            var next=WaitElement(window,"ToCapture",1500);
+                            if(refresh.Current.IsEnabled && next.Current.IsEnabled && next.Current.ProcessId==window.Current.ProcessId)
+                                return id;
+                        }
+                    }
+                    catch(ElementNotAvailableException) { }
+                }
+                Thread.Sleep(80);
+            }
+            throw new TimeoutException("未等到新快照控件。");
         }
         private static void ExerciseRelease()
         {
@@ -54,6 +91,7 @@ namespace WinOpt
             }})
             {
                 var elapsed=Stopwatch.StartNew();
+                RequireIdleDesktop();
                 p.Start();
                 try
                 {
@@ -68,11 +106,15 @@ namespace WinOpt
                     }
                     if(hwnd==IntPtr.Zero) throw new TimeoutException("本次启动的程序未出现窗口。");
                     var host=AutomationElement.FromHandle(hwnd);
-                    Check(host.Current.ProcessId==p.Id && host.Current.Name.Contains("轻衡"),"定位刚刚启动的 x64 中文发行版窗口");
-                    Check(WaitElement(host,"Refresh",8000).Current.IsEnabled,"实际首页只读快照完成");
+                    bool ours=host.Current.ProcessId==p.Id && host.Current.Name.Contains("轻衡");
+                    Check(ours,"定位刚刚启动的 x64 中文发行版窗口");
+                    if(!ours)
+                        throw new InvalidOperationException("无法安全定位本次启动的窗口。");
+                    var first=ReadOverviewId(host);
+                    Check(first.Length>0,"实际首页已生成快照及诊断入口，排除重试按钮");
                     Console.WriteLine("process_start_to_refresh_observed_ms="+elapsed.ElapsedMilliseconds);
                     Press(host,"Refresh");
-                    Check(WaitElement(host,"Refresh",8000).Current.IsEnabled,"普通权限异步刷新成功");
+                    Check(!first.SequenceEqual(ReadOverviewId(host,first)),"普通权限异步刷新产生新快照控件");
                     Press(host,"Nav1"); Press(host,"Record");
                     var mark=WaitElement(host,"Mark");
                     var t=Stopwatch.StartNew();
@@ -81,10 +123,18 @@ namespace WinOpt
                     Press(host,"Mark");
                     Check(WaitElement(host,"Record").Current.Name.Contains("停止"),"发行版可启动和标记实际采样");
                     Press(host,"Record");
-                    var result=WaitElement(host,"Summary");
-                    Check(result.Current.ProcessId==p.Id,"提前停止后显示资源统计");
+                    int intervals=RowCount(host,"Raw");
+                    Check(RowCount(host,"Summary")==6 && intervals>0 && intervals<15 &&
+                        RowCount(host,"KernelReadings")==intervals,"提前停止后显示六项统计及对应的两张区间表");
+                    var marker=host.FindFirst(TreeScope.Descendants,
+                        new PropertyCondition(AutomationElement.NameProperty,"标记附近的读数"));
+                    Check(marker!=null && marker.Current.ProcessId==p.Id &&
+                        WaitElement(host,"CaptureQuality").Current.Name.Contains("提前停止"),
+                        "实际程序已显示标记和提前停止状态");
+                    Check(!WaitElement(host,"Mark").Current.IsEnabled && WaitElement(host,"Length").Current.IsEnabled &&
+                        WaitElement(host,"Record").Current.Name.Contains("开始"),"实际程序结束采样后恢复控件");
                     Press(host,"Nav2"); Press(host,"ExampleCsv");
-                    Check(WaitElement(host,"FrameGroups").Current.IsEnabled,"发行版可读取内嵌帧时间示例");
+                    Check(RowCount(host,"FrameGroups")==3,"发行版可读取内嵌帧时间示例并分为三组");
                     Press(host,"Nav3"); Press(host,"ReadLogin");
                     Check(WaitElement(host,"LoginFilter").Current.IsEnabled,"本机启动诊断及筛选控件就绪");
                     Press(host,"Nav6");Press(host,"Nav0");

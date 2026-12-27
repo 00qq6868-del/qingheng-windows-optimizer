@@ -6,6 +6,7 @@ using System.Text;
 using System.Windows;
 using System.Windows.Controls;
 using static WinOpt.Ui;
+using R = WinOpt.ResourceValues;
 
 namespace WinOpt
 {
@@ -14,11 +15,11 @@ namespace WinOpt
         // Explicitly select fields. Do not serialize live model objects, hardware names,
         // paths, event messages, display/driver identifiers, process names or CSV text.
         public static string Compose(Machine m, Capture trace, StartupReport login, FrameReport frames,
-            bool demo, List<double> a, List<double> b)
+            bool demo, List<double> a, List<double> b, int practiceCount=0)
         {
             var text = new StringBuilder();
             Action<string> line=s=>text.AppendLine(s);
-            line("轻衡 1.0.1  |  本地诊断摘要");
+            line("轻衡 "+Program.Version+"  |  本地诊断摘要");
             line("横线代表缺少读数。单次观测不能证明因果或优化收益。");
             if (m!=null)
             {
@@ -30,41 +31,54 @@ namespace WinOpt
                 line("已提交 / 提交上限  "+Num(m.Commit)+" / "+Num(m.Limit," GiB"));
                 line("系统盘可用 / 总计  "+Num(m.Free)+" / "+Num(m.Capacity," GiB"));
             }
-            if (trace!=null && trace.Samples.Count>0)
+            if (trace!=null)
             {
-                line("\n资源采样  "+trace.Began.ToString("yyyy-MM-dd HH:mm:ss")+"    "+trace.Samples.Count+" 个区间    "+Num(trace.Duration," 秒"));
+                line("\n资源采样  "+trace.Began.ToString("yyyy-MM-dd HH:mm:ss"));
+                line(trace.QualityLine());
                 line("未测量游戏帧时间。GPU 为所有可见适配器中最忙引擎。磁盘为物理磁盘合计。");
-                line("间隔超过 1.5 秒的区间数  "+trace.Gaps+"    标记时间（秒）  "+string.Join("  ",trace.Marks.Select(v=>Num(v))));
-                line("DPC 与中断均为 CPU 时间占比。缺页读取包含映射文件等来源。");
-                line("经过秒数\tCPU%\tGPU%\t内存%\t提交%\t磁盘ms\tMiB/s\t最忙逻辑处理器%\tDPC%\t中断%\t缺页读取/秒");
-                foreach(var s in trace.Samples)
-                    line(string.Join("\t",Num(s.Seconds,"","0.000"),Num(s.Cpu),Num(s.Gpu),Num(s.Memory),
-                        Num(s.Commit),Num(s.DiskMs,"","0.000"),Num(s.DiskMBs,"","0.000"),
-                        Num(s.BusyLogical),Num(s.Dpc,"","0.00"),Num(s.Interrupt,"","0.00"),Num(s.PageReads)));
+                if (trace.Marks.Count>0) line("标记时间（秒）  "+string.Join("  ",trace.Marks.Select(v=>Num(v))));
+                if (trace.Samples.Count>0)
+                {
+                    line("末次读数  "+Num(trace.Duration," 秒")+"    "+trace.Coverage(false));
+                    line("DPC 与中断均为 CPU 时间占比。缺页读取包含映射文件等来源。");
+                    line("经过秒数\tCPU%\tGPU%\t内存%\t提交%\t磁盘ms\tMiB/s\t最忙逻辑处理器%\tDPC%\t中断%\t缺页读取/秒");
+                    foreach(var s in trace.Samples)
+                        line(string.Join("\t",Num(s.Seconds,"","0.000"),Num(R.Cpu(s)),Num(R.Gpu(s)),Num(R.Memory(s)),
+                            Num(R.Commit(s)),Num(R.DiskMs(s),"","0.000"),Num(R.DiskMBs(s),"","0.000"),
+                            Num(R.BusyLogical(s)),Num(R.Dpc(s),"","0.00"),Num(R.Interrupt(s),"","0.00"),Num(R.PageReads(s))));
+                }
                 foreach (string s in trace.Insights()) line("提示  "+s);
             }
             if (login!=null)
             {
                 line("\n启动登记  "+login.Items.Count+" 条，实际启用状态未知。读取提示 "+login.Warnings.Count+" 条。");
-                line("启动事件 100  "+login.Boots.Count+" 条    应用加载事件 101  "+login.Loads.Count+" 条");
-                if (login.Boots.Count==0) line("启动耗时未知，可能无权访问或没有记录。");
+                line(login.HistoryLine(100));
+                line(login.HistoryLine(101));
+                if (login.Boots.Count==0) line("启动耗时未知。");
+                else if (login.Boots.All(t=>!t.TotalSec.HasValue)) line("启动总耗时未知，仅有阶段读数。");
                 foreach(var t in login.Boots)
-                    line("启动总计 / 主阶段 / 启动后（秒）  "+Num(t.TotalSec)+" / "+Num(t.MainSec)+" / "+Num(t.PostSec));
+                    line("启动总计 / 主阶段 / 启动后（秒）  "+Num(t.TotalSec,"","0.###")+" / "+
+                        Num(t.MainSec,"","0.###")+" / "+Num(t.PostSec,"","0.###"));
+                foreach(var t in login.Loads)
+                    line("应用加载总计 / 额外耗时（秒）  "+Num(t.TotalSec,"","0.###")+" / "+Num(t.ExtraSec,"","0.###"));
             }
-            if(a.Count+b.Count>0)
+            if(a.Count+b.Count+practiceCount>0)
             {
                 line("\n手动计时，包含切换窗口和反应时间");
-                line("A 组（秒）  "+string.Join("  ",a.Select(v=>Num(v,"","0.00"))));
-                line("B 组（秒）  "+string.Join("  ",b.Select(v=>Num(v,"","0.00"))));
+                foreach (string row in Timing.Describe(a,b,practiceCount)) line(row);
             }
             if (frames!=null)
             {
                 line("\n帧时间  "+(demo?"合成示例，非实测":"来自本地导入")+"    "+frames.Rows+" 条原始记录");
-                line("序号\t指标\t有效\t排除\tP50\tP95\tP99\t最大值(ms)\t>33.33\t>50");
+                line("时长占比按每组有效间隔的时长之和计算。两档重叠，不能相加或当作掉帧数。");
+                line("峰值首现记录按全表从 1 起计数，排除表头和空行，引号内换行不另计。");
+                line("序号\t指标\t有效\t排除\tP50\tP95\tP99\t最大值(ms)\t>33.33\t>50\t>33.33时长占比\t>50时长占比\t峰值首现记录");
                 int index=0;
                 foreach (var g in frames.Groups)
                     line(string.Join("\t",++index,g.Metric,g.Valid,g.Missing,Num(g.P50,"","0.##"), Num(g.P95,"","0.##"),
-                        Num(g.P99,"","0.##"),Num(g.Max,"","0.##"),g.Over33,g.Over50));
+                        Num(g.P99,"","0.##"),Num(g.Max,"","0.##"),g.Over33,g.Over50,
+                        IntervalShare(g.TimeShare33,g.Over33,g.Valid),IntervalShare(g.TimeShare50,g.Over50,g.Valid),
+                        g.PeakRecord.HasValue ? g.PeakRecord.ToString() : "—"));
                 int ungrouped=frames.Rows-frames.Groups.Sum(g=>g.Valid+g.Missing);
                 line("未能分组的记录  "+ungrouped+"    分组后排除  "+frames.Groups.Sum(g=>g.Missing));
                 if (frames.Groups.Any(g=>g.Valid<100)) line("有分组有效样本少于 100，尾部分位数需谨慎解读。");
@@ -101,7 +115,8 @@ namespace WinOpt
             { Feedback("请等待正在进行的诊断结束后再导出。",true); return; }
             try
             {
-                string content=Report.Compose(machine,trace,login,frames,exampleFrames,baseline,repeat);
+                string content=Report.Compose(machine,trace,login,frames,exampleFrames,
+                    timings.Baseline,timings.Repeat,timings.PracticeCount);
                 string path=Report.Save(AppDomain.CurrentDomain.BaseDirectory,content);
                 Feedback("已保存到程序旁的 reports 文件夹  ·  "+Path.GetFileName(path));
             }
