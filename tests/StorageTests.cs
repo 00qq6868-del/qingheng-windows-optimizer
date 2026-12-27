@@ -96,6 +96,14 @@ namespace WinOpt
                 Refused(() => LocalFiles.CheckLocalPath(indirect)), "拒绝非规范测试目录和路径回退");
             check(Refused(() => LocalFiles.CheckLocalPath(root + ":stream")) &&
                 Refused(() => LocalFiles.CheckLocalPath(@"\\?\" + root)), "拒绝数据流和设备路径");
+            check(Refused(() => LocalFiles.CheckLocalPath(null)), "拒绝 null 路径");
+            check(Refused(() => LocalFiles.CheckLocalPath("")) && Refused(() => LocalFiles.CheckLocalPath("  ")), "拒绝空白路径");
+            check(Refused(() => LocalFiles.CheckLocalPath("C:")) && Refused(() => LocalFiles.CheckLocalPath("relative")), "拒绝相对路径");
+            check(Refused(() => LocalFiles.CheckLocalPath(@"\\server\share")), "拒绝网络路径");
+            check(Refused(() => LocalFiles.CheckLocalPath(root.Replace('\\', '/'))), "拒绝正斜杠路径");
+            string boundary = root.Substring(0, 3) + new string('a', 244);
+            check(!Refused(() => LocalFiles.CheckLocalPath(boundary)), "允许 247 字符规范路径");
+            check(Refused(() => LocalFiles.CheckLocalPath(boundary + "a")), "拒绝 248 字符路径");
             string[] denied = { null, "", ".tmp", "a.tmp.", "a.tmp ", "a.tmp.txt", " .tmp", ".a.tmp",
                 @"..\x.tmp", "a/x.tmp", "a:b.tmp", "a\tb.tmp", "a\u202Eb.tmp", "a\u2028b.tmp",
                 "a\u2029b.tmp", "a\uD800b.tmp", "NUL.tmp", "con .tmp", "AUX.x.tmp", "PRN.tmp",
