@@ -66,6 +66,11 @@ namespace WinOpt
             check(badRows.Rows == 5 && badRows.Groups.Count == 1 && badRows.Groups[0].Valid == 1 &&
                 badRows.Groups[0].Max == 600000 && Has(badRows, "列数不符跳过 1") && Has(badRows, "交换链无效跳过 3"),
                 "空行、结构错误、身份缺失和上界分别处理");
+            FrameReport interleaved = Parse(Header + "a,1,0xA,10\nbad,0,0xA,999\na,1,0xA,20\nb,2,0xB,40\na,0001,10,30\nb,2,0xB,60\n");
+            check(interleaved.Rows == 6 && interleaved.Groups.Count == 2 &&
+                interleaved.Groups[0].Pid == "1" && interleaved.Groups[0].Chain == "0xA" &&
+                interleaved.Groups[0].Valid == 3 && interleaved.Groups[0].P50 == 20 &&
+                interleaved.Groups[1].Valid == 2 && interleaved.Groups[1].P50 == 50, "交错分组或无效标识不能混样");
             FrameReport reuse = Parse(Header + "unknown,1,1,16\nother,1,1,17\nx\u202Ey,2,1,18");
             check(Has(reuse, "PID 复用") && reuse.Groups[0].App == "名称不一致" && reuse.Groups[1].App == "未知",
                 "同一标识下程序名称冲突给出提示，隐藏带方向控制符的名称");
